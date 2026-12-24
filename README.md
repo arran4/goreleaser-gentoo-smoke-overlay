@@ -1,36 +1,20 @@
-# goreleaser-gentoo-smoke-overlay
+# GoReleaser Gentoo smoke overlay
 
-Disposable output overlay for [`arran4/goreleaser-gentoo-smoke`](https://github.com/arran4/goreleaser-gentoo-smoke).
+The `publisher-v005-smoke` branch is a disposable target for
+[GoReleaser PR #197](https://github.com/arran4/goreleaser/pull/197). The old
+package and its history are kept unchanged. The new test package is
+`app-misc/goreleaser-gentoo-smoke-publisher-bin`.
 
-This repository is intentionally almost empty. Generated ebuilds are written
-here by the source repo release workflow.
+Follow the
+[source application's smoke procedure](https://github.com/arran4/goreleaser-gentoo-smoke/tree/publisher-v005-smoke).
+Each generated PR targets this branch, not main.
 
-Do not add ebuilds manually.
+The overlay workflow verifies the exact generated version, the retained ebuild
+set and both architecture source records, then installs with systemd enabled
+and disabled in separate stage3 containers. It checks the executable, symlink,
+renamed configuration, documentation, manpage and init files. It does not
+start a service or modify the host.
 
-To add this repository to your system, run:
-
-```shell
-eselect repository add goreleaser-gentoo-smoke-overlay git https://github.com/arran4/goreleaser-gentoo-smoke-overlay.git
-```
-
-## Example Testing in Docker
-
-```shell
-# Start the Gentoo container
-docker run -ti --rm gentoo/stage3
-
-# Inside the container, sync the portage tree
-emerge-webrsync
-
-# Install eselect-repository
-emerge --oneshot app-eselect/eselect-repository app-editors/vim
-
-# Add the overlay
-eselect repository add goreleaser-gentoo-smoke-overlay git https://github.com/arran4/goreleaser-gentoo-smoke-overlay.git
-
-# Sync the overlay
-emaint sync -r goreleaser-gentoo-smoke-overlay
-
-# Install the package
-emerge -va app-misc/goreleaser-gentoo-smoke-bin --autounmask --autounmask-continue --autounmask-write
-```
+After reviewing successful PRs for three increasing fresh release tags, only
+the most recent two versions of the new package should remain. Never delete or
+move existing release tags to rerun this smoke test.
