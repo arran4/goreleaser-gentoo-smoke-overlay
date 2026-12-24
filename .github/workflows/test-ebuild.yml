@@ -2,10 +2,10 @@ name: Test Ebuild
 
 on:
   pull_request:
-    branches: [publisher-v005-smoke]
+    branches: [main]
     paths:
-      - 'app-misc/goreleaser-gentoo-smoke-publisher-bin/**'
-      - 'metadata/md5-cache/app-misc/goreleaser-gentoo-smoke-publisher-bin-*'
+      - 'app-misc/goreleaser-gentoo-smoke-bin/**'
+      - 'metadata/md5-cache/app-misc/goreleaser-gentoo-smoke-bin-*'
   workflow_dispatch:
     inputs:
       version:
@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   test:
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/publisher-v005-smoke'
+    if: (github.event_name == 'pull_request' && startsWith(github.head_ref, 'smoke-release-')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -34,11 +34,11 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          pkg=goreleaser-gentoo-smoke-publisher-bin
+          pkg=goreleaser-gentoo-smoke-bin
           dir=app-misc/$pkg
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            [[ "$GITHUB_HEAD_REF" == publisher-v005-smoke-* ]]
-            VERSION=${GITHUB_HEAD_REF#publisher-v005-smoke-}
+            [[ "$GITHUB_HEAD_REF" == smoke-release-* ]]
+            VERSION=${GITHUB_HEAD_REF#smoke-release-}
           fi
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test -f "$dir/$pkg-$VERSION.ebuild"
@@ -75,7 +75,7 @@ jobs:
           masters = gentoo
           auto-sync = no
           REPO
-          pkg=app-misc/goreleaser-gentoo-smoke-publisher-bin
+          pkg=app-misc/goreleaser-gentoo-smoke-bin
           echo "$pkg ~amd64" > /etc/portage/package.accept_keywords/smoke
           use=-systemd
           if [[ "$INIT" == systemd ]]; then use=systemd; fi
@@ -85,7 +85,7 @@ jobs:
           config=/etc/goreleaser-gentoo-smoke/goreleaser-gentoo-smoke.conf
           test -s "$config"
           goreleaser-gentoo-smoke --config "$config"
-          docs="/usr/share/doc/goreleaser-gentoo-smoke-publisher-bin-$VERSION"
+          docs="/usr/share/doc/goreleaser-gentoo-smoke-bin-$VERSION"
           test -f "$docs/README.md" || test -f "$docs/README.md.gz"
           test -f "$docs/LICENSE" || test -f "$docs/LICENSE.gz"
           if test -f "$docs/examples/settings.example.gz"; then
