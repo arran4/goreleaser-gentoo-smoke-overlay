@@ -2,75 +2,106 @@ name: Test Ebuild
 
 on:
   pull_request:
+    branches: [main]
     paths:
-      - '**/*.ebuild'
+      - 'app-misc/goreleaser-gentoo-smoke-bin/**'
+      - 'metadata/md5-cache/app-misc/goreleaser-gentoo-smoke-bin-*'
   workflow_dispatch:
+    inputs:
+      version:
+        description: Exact package version (X.Y.Z)
+        type: string
+        required: true
+
+permissions:
+  contents: read
 
 jobs:
   test:
+    if: (github.event_name == 'pull_request' && startsWith(github.head_ref, 'smoke-release-')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        init: [openrc, systemd]
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Test ebuild in Gentoo container
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify package versions, source records and cache
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          VERSION: ${{ inputs.version }}
         run: |
-          docker run -i --rm -v ${{ github.workspace }}:/overlay gentoo/stage3 /bin/bash << 'EOF'
-            set -ex
-
-            # Sync portage tree
-            emerge-webrsync
-
-            # Configure overlay
-            mkdir -p /etc/portage/repos.conf
-            cat <<'REPO' > /etc/portage/repos.conf/overlay.conf
+          set -euo pipefail
+          pkg=goreleaser-gentoo-smoke-bin
+          dir=app-misc/$pkg
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            [[ "$GITHUB_HEAD_REF" == smoke-release-* ]]
+            VERSION=${GITHUB_HEAD_REF#smoke-release-}
+          fi
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test -f "$dir/$pkg-$VERSION.ebuild"
+          mapfile -t versions < <(printf '%s\n' "$dir/$pkg-"*.ebuild | sed "s|$dir/$pkg-||;s/\.ebuild$//" | sort -V)
+          if [[ -n "$BASE_SHA" ]]; then
+            expected=$( { git ls-tree -r --name-only "$BASE_SHA" -- "$dir" | sed -n "s|^$dir/$pkg-\(.*\)\.ebuild$|\1|p"; echo "$VERSION"; } | sort -Vu | tail -n 2)
+            test "$(printf '%s\n' "${versions[@]}")" = "$expected"
+          fi
+          (( ${#versions[@]} >= 1 && ${#versions[@]} <= 2 ))
+          [[ "${versions[-1]}" == "$VERSION" ]]
+          for v in "${versions[@]}"; do
+            for arch in amd64 arm64; do
+              grep -q "^DIST goreleaser-gentoo-smoke_${v}_linux_${arch}.tar.gz " "$dir/Manifest"
+            done
+            cache="metadata/md5-cache/app-misc/$pkg-$v"
+            test -s "$cache"
+            grep -Fx "_md5_=$(md5sum "$dir/$pkg-$v.ebuild" | cut -d' ' -f1)" "$cache"
+          done
+          test "$(grep -c '^DIST ' "$dir/Manifest")" -eq "$((2 * ${#versions[@]}))"
+          test "$(find metadata/md5-cache/app-misc -maxdepth 1 -name "$pkg-*" | wc -l)" -eq "${#versions[@]}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+      - name: Install exact candidate in pinned Gentoo stage3
+        env:
+          INIT: ${{ matrix.init }}
+        run: |
+          docker run --rm -i -e VERSION -e INIT -v "$PWD:/overlay:ro" \
+            gentoo/stage3@sha256:b49a69efcf22e141a2cc5e6a08fe75d651463d8ecec0ec055c2da4b97056ec89 \
+            /bin/bash -euo pipefail <<'EOF'
+          emerge-webrsync
+          mkdir -p /etc/portage/repos.conf /etc/portage/package.accept_keywords
+          cat > /etc/portage/repos.conf/smoke.conf <<'REPO'
           [goreleaser-gentoo-smoke-overlay]
           location = /overlay
           masters = gentoo
           auto-sync = no
           REPO
-
-            # Accept ~amd64 keyword for testing
-            mkdir -p /etc/portage/package.accept_keywords
-            echo '*/* ~amd64' > /etc/portage/package.accept_keywords/overlay
-
-            # Find the ebuild
-            cd /overlay
-            EBUILD=$(find . -name '*.ebuild' | sort -V | tail -n 1)
-            if [ -z "$EBUILD" ]; then
-              echo 'No ebuild found in the repository.'
-              exit 0
-            fi
-
-            PKG_CAT=$(basename $(dirname $(dirname $EBUILD)))
-            PKG_NAME=$(basename $(dirname $EBUILD))
-            PKG="$PKG_CAT/$PKG_NAME"
-
-            echo "Installing $PKG..."
-            emerge -v "$PKG"
-
-            # Find the installed binary
-            BIN=$(awk '/^obj (\/usr\/bin\/|\/bin\/|\/usr\/sbin\/|\/sbin\/|\/opt\/bin\/)/ {print $2; exit}' /var/db/pkg/$PKG-*/CONTENTS)
-
-            if [ -z "$BIN" ]; then
-              echo 'Could not find an executable in /usr/bin/, /bin/, /usr/sbin/, /sbin/, or /opt/bin/ from package CONTENTS.'
-              cat /var/db/pkg/$PKG-*/CONTENTS
-              exit 1
-            fi
-
-            echo "Testing execution of $BIN..."
-            # Check dynamic dependencies
-            ldd $BIN || true
-
-            # Run with --help, capture exit code. Ignore exit code 1 or 2 as some programs might exit non-zero for --help,
-            # but fail if it's 126 (command invoked cannot execute) or 127 (command not found / missing library)
-            set +e
-            $BIN --help
-            RET=$?
-            set -e
-            if [ $RET -eq 126 ] || [ $RET -eq 127 ] || [ $RET -eq 139 ]; then
-              echo "Execution failed with critical error code $RET."
-              exit 1
-            fi
-            echo "Execution verified."
+          pkg=app-misc/goreleaser-gentoo-smoke-bin
+          echo "$pkg ~amd64" > /etc/portage/package.accept_keywords/smoke
+          use=-systemd
+          if [[ "$INIT" == systemd ]]; then use=systemd; fi
+          USE="$use" emerge --oneshot -v "=${pkg}-${VERSION}::goreleaser-gentoo-smoke-overlay"
+          test "$(goreleaser-gentoo-smoke --version)" = "goreleaser-gentoo-smoke version: $VERSION"
+          test "$(readlink /usr/bin/ggs)" = /usr/bin/goreleaser-gentoo-smoke
+          config=/etc/goreleaser-gentoo-smoke/goreleaser-gentoo-smoke.conf
+          test -s "$config"
+          goreleaser-gentoo-smoke --config "$config"
+          docs="/usr/share/doc/goreleaser-gentoo-smoke-bin-$VERSION"
+          test -f "$docs/README.md" || test -f "$docs/README.md.gz"
+          test -f "$docs/LICENSE" || test -f "$docs/LICENSE.gz"
+          if test -f "$docs/examples/settings.example.gz"; then
+            gzip -cd "$docs/examples/settings.example.gz" | cmp - "$config"
+          else
+            cmp "$docs/examples/settings.example" "$config"
+          fi
+          test -f /usr/share/man/man1/goreleaser-gentoo-smoke.1.gz || test -f /usr/share/man/man1/goreleaser-gentoo-smoke.1
+          unit=/usr/lib/systemd/system/goreleaser-gentoo-smoke.service
+          init=/etc/init.d/goreleaser-gentoo-smoke
+          if [[ "$INIT" == systemd ]]; then
+            grep -Fx 'ExecStart=/usr/bin/goreleaser-gentoo-smoke --version' "$unit"
+            test ! -e "$init"
+          else
+            test -x "$init"
+            grep -Fx 'command="/usr/bin/goreleaser-gentoo-smoke"' "$init"
+            test ! -e "$unit"
+          fi
           EOF
